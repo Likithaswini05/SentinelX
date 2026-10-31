@@ -1,5 +1,7 @@
 # SentinelX — Security Threat Hunting Platform
+## Live Demo
 
+[Open SentinelX Dashboard](https://sentinelx-pyks.onrender.com)
 SentinelX is a Python-based security investigation dashboard that analyzes sample authentication logs, identifies repeated failed login attempts, assigns risk scores, and displays security alerts.
 
 ## Features
