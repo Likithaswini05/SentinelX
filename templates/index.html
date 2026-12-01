@@ -62,9 +62,11 @@
         </article>
 
         <article class="kpi-card">
-            <div class="kpi-label">ML Behavioral Anomalies</div>
-            <div id="kpi-ml" class="kpi-value c-medium">{{ ml_alerts|selectattr('status', 'equalto', 'Anomaly')|list|length }}</div>
-            <div id="kpi-ml-meta" class="kpi-meta">Isolation Forest (6 features)</div>
+            <div class="kpi-label">ML Confirmed Anomalies</div>
+            <div id="kpi-ml" class="kpi-value c-medium">{{ ml_confirmed }}</div>
+            <div id="kpi-ml-meta" class="kpi-meta">
+                {{ ml_candidates }} candidate(s) · {{ ml_low_volume }} low-volume
+            </div>
         </article>
 
         <article class="kpi-card">
@@ -147,9 +149,10 @@
                         <th>Source IP(s)</th>
                         <th>Target User(s)</th>
                         <th>Failed / Total</th>
-                        <th>Risk Score &amp; Factors</th>
+                        <th>Risk Score &amp; Evidence Breakdown</th>
                         <th>Severity</th>
                         <th>MITRE</th>
+                        <th>Investigate</th>
                     </tr>
                 </thead>
                 <tbody id="alerts-tbody"></tbody>
@@ -166,16 +169,32 @@
             </div>
         </div>
 
+        <div class="explainer-grid">
+            <div class="explainer-box">
+                <h4>How Isolation Forest Works</h4>
+                <p>Builds 150 random isolation trees across 6 standardized behavioral features per IP. Negative <span class="mono">decision_function</span> scores (&lt; 0) mean an IP was isolated in fewer splits (statistical outlier) &mdash; <strong>not</strong> an attack probability or risk score.</p>
+            </div>
+            <div class="explainer-box">
+                <h4>Rules + ML Collaboration</h4>
+                <p>Time-window rules catch known attack patterns; Isolation Forest surfaces unusual behavior across 6 metrics. Sources flagged by both become <strong>Confirmed Anomalies</strong>; ML-only sources remain <strong>ML Anomaly Candidates</strong>; 1-event outliers are labeled <strong>Low-Volume Outliers</strong>.</p>
+            </div>
+            <div class="explainer-box">
+                <h4>Dataset &amp; Small-Sample Limits</h4>
+                <p id="ml-dataset-limitation">Current baseline: <strong>{{ unique_ip_count }}</strong> unique IPs across <strong>{{ total }}</strong> auth-only events (RFC 5737 synthetic sample + ingested logs). Small baselines increase outlier sensitivity; no accuracy percentage is claimed without labeled production ground truth.</p>
+            </div>
+        </div>
+
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
                         <th>Source IP</th>
                         <th>Classification</th>
-                        <th>Decision Score</th>
+                        <th>ML Decision Score (&lt;0 Outlier)</th>
                         <th>Volume &amp; Failure Rate</th>
                         <th>Unique Users</th>
-                        <th>Explainable Feature Drivers</th>
+                        <th>Feature Drivers &amp; Corroboration</th>
+                        <th>Investigate</th>
                     </tr>
                 </thead>
                 <tbody id="ml-tbody"></tbody>
@@ -211,12 +230,12 @@
                     <option value="successful_login">Successful Login</option>
                 </select>
                 <select id="event-origin-filter" class="select" aria-label="Filter by data origin">
-                    <option value="ALL">All Origins</option>
-                    <option value="synthetic_sample">Synthetic Sample</option>
+                    <option value="ALL">All Sources</option>
+                    <option value="synthetic_sample">Sample</option>
                     <option value="simulated">Simulated</option>
-                    <option value="ingested_external">Ingested External</option>
+                    <option value="ingested_external">Ingested</option>
                 </select>
-                <button type="button" id="view-table-btn" class="btn btn-sm">Table</button>
+                <button type="button" id="view-table-btn" class="btn btn-sm btn-active">Table</button>
                 <button type="button" id="view-timeline-btn" class="btn btn-sm">Timeline</button>
             </div>
         </div>
@@ -264,11 +283,12 @@
             <button type="button" id="submit-ingest-btn" class="btn btn-primary">Validate &amp; Ingest</button>
         </div>
         <div id="ingest-status" class="status-banner"></div>
+        <div id="ingest-outcome" class="ingest-outcome is-hidden"></div>
     </div>
 </div>
 
 <footer>
-    SentinelX — Cybersecurity Threat Detection &amp; Investigation Prototype · Built with Python, Flask &amp; Scikit-learn · Baseline includes synthetic sample logs; all alerts require analyst verification.
+    SentinelX — ML-Assisted Threat Detection &amp; Explainable Investigation Prototype · Sample baseline uses RFC 5737 documentation IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), not real attackers · All alerts require analyst verification.
 </footer>
 
 <script id="dashboard-bootstrap" type="application/json">{{ dashboard_payload | tojson }}</script>

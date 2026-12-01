@@ -34,11 +34,12 @@ MITRE_TECHNIQUES = {
     "compromise_after_failures": {
         "technique": "T1078",
         "name": "Valid Accounts",
-        "tactic": "Initial Access / Credential Access",
+        "tactic": "Initial Access / Persistence / Privilege Escalation / Defense Evasion",
         "url": "https://attack.mitre.org/techniques/T1078/",
         "rationale": (
-            "A successful authentication following repeated failed attempts on the same "
-            "source/account indicates potentially compromised credentials."
+            "Suggested mapping: a successful login following repeated failed attempts on the same "
+            "source/account aligns with potential valid-account abuse, requiring owner verification "
+            "before treating the technique as confirmed."
         ),
     },
     "password_spray": {
@@ -199,11 +200,11 @@ def _build_guidance(rule_type, source_ip, usernames):
         return {
             "summary": (
                 f"Source {source_ip} logged repeated failures followed by a successful "
-                f"authentication on account(s): {users_text}."
+                f"login on account(s): {users_text} (potential compromise indicator — requires verification)."
             ),
             "why_suspicious": (
-                "Repeated authentication failures immediately preceding a valid login "
-                "indicate password guessing may have succeeded or valid credentials were obtained."
+                "Repeated authentication failures immediately preceding a valid login can indicate "
+                "password guessing succeeded; verify with the account owner before assuming compromise."
             ),
             "recommendation": (
                 f"Verify session legitimacy for {users_text}, revoke active tokens, "
@@ -378,7 +379,7 @@ def analyze_events(
 
         if has_post_failure_success:
             rule_type = "compromise_after_failures"
-            rule_name = "Potential Compromise After Brute Force"
+            rule_name = "Post-Failure Successful Login Indicator"
             detection_reasons.append(
                 f"{len(failed_entries)} failed login(s) ({window_failed_count} within {win_mins}m window: "
                 f"{window_failed[0]['event'].get('timestamp', 'unknown')} to "
@@ -456,45 +457,44 @@ def analyze_events(
         alert["mitre"] = get_mitre_mapping(alert)
         alerts.append(alert)
 
-    # Distributed / multi-IP targeting against the same username
+    # Distributed / multi-IP targeting against the same username WITHIN the correlation window
     for username, entries in user_failed_events.items():
-        distinct_ips = {e["ip"] for e in entries}
-        if len(distinct_ips) >= 2:
-            entries_sorted = sorted(
-                entries,
-                key=lambda e: (e["ts"] is None, e["ts"] or datetime.min.replace(tzinfo=timezone.utc)),
-            )
-            window_slice = _best_window_slice(entries_sorted, win_mins)
+        entries_sorted = sorted(
+            entries,
+            key=lambda e: (e["ts"] is None, e["ts"] or datetime.min.replace(tzinfo=timezone.utc)),
+        )
+        window_slice = _best_window_slice(entries_sorted, win_mins)
+        window_ips = sorted({e["ip"] for e in window_slice})
+        if len(window_ips) >= 2:
             privileged_targeted = username.lower() in PRIVILEGED_ACCOUNTS
             risk_score, risk_factors = _calculate_risk_score(
-                failed_count=len(entries_sorted),
+                failed_count=len(window_slice),
                 window_failed_count=len(window_slice),
                 window_minutes=win_mins,
                 has_post_failure_success=False,
                 privileged_targeted=privileged_targeted,
                 distinct_users=1,
-                distinct_ips=len(distinct_ips),
+                distinct_ips=len(window_ips),
             )
             severity = classify_severity(risk_score)
-            sorted_ips = sorted(distinct_ips)
-            guidance = _build_guidance("targeted_account", ", ".join(sorted_ips), {username})
+            guidance = _build_guidance("targeted_account", ", ".join(window_ips), {username})
             reasons = [
-                f"Account '{username}' received {len(entries_sorted)} failed logins from "
-                f"{len(sorted_ips)} distinct IPs ({', '.join(sorted_ips)}) between "
-                f"{entries_sorted[0]['event'].get('timestamp', 'unknown')} and "
-                f"{entries_sorted[-1]['event'].get('timestamp', 'unknown')}"
+                f"Account '{username}' received {len(window_slice)} failed logins from "
+                f"{len(window_ips)} distinct IPs ({', '.join(window_ips)}) within {win_mins}m window "
+                f"({window_slice[0]['event'].get('timestamp', 'unknown')} to "
+                f"{window_slice[-1]['event'].get('timestamp', 'unknown')})"
             ]
 
             alert = {
                 "id": f"ALT-USER-{username}",
                 "rule_type": "targeted_account",
                 "rule_name": "Distributed Account Targeting",
-                "source_ip": ", ".join(sorted_ips),
-                "failed_attempts": len(entries_sorted),
+                "source_ip": ", ".join(window_ips),
+                "failed_attempts": len(window_slice),
                 "window_failed_attempts": len(window_slice),
                 "window_minutes": win_mins,
                 "successful_attempts": 0,
-                "total_events": len(entries_sorted),
+                "total_events": len(window_slice),
                 "targeted_users": [username],
                 "burst_10m": len(window_slice),
                 "post_failure_success": False,
@@ -506,8 +506,8 @@ def analyze_events(
                 "why_suspicious": guidance["why_suspicious"],
                 "recommendation": guidance["recommendation"],
                 "remediation_steps": guidance["remediation_steps"],
-                "first_seen": entries_sorted[0]["event"].get("timestamp", ""),
-                "last_seen": entries_sorted[-1]["event"].get("timestamp", ""),
+                "first_seen": window_slice[0]["event"].get("timestamp", ""),
+                "last_seen": window_slice[-1]["event"].get("timestamp", ""),
             }
             alert["mitre"] = get_mitre_mapping(alert)
             alerts.append(alert)

@@ -7,6 +7,7 @@ from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import StandardScaler
 
 from detector import parse_timestamp
+from ingestion import is_documentation_ip
 
 MIN_UNIQUE_IPS = 5
 MIN_TOTAL_EVENTS = 6
@@ -119,7 +120,7 @@ def _explain_profile(profile, medians):
     return reasons
 
 
-def detect_anomalies(events):
+def detect_anomalies(events, rule_alerts=None):
     """Run scaled Isolation Forest anomaly detection and return explainable results."""
     if not isinstance(events, list) or not events:
         return [], "No security events available for ML analysis."
@@ -179,8 +180,32 @@ def detect_anomalies(events):
     medians = {
         "total": median(profiles[ip]["total"] for ip in ips),
         "failed": median(profiles[ip]["failed"] for ip in ips),
+        "failure_ratio": median(profiles[ip]["failure_ratio"] for ip in ips),
         "unique_users": median(profiles[ip]["unique_users"] for ip in ips),
+        "post_failure_success": median(profiles[ip]["post_failure_success"] for ip in ips),
+        "events_per_minute": median(profiles[ip]["events_per_minute"] for ip in ips),
     }
+    means = np.mean(matrix, axis=0)
+    stds = np.std(matrix, axis=0)
+    feature_defs = [
+        ("total", "Total Events", lambda v: f"{int(v)}"),
+        ("failed", "Failed Logins", lambda v: f"{int(v)}"),
+        ("failure_ratio", "Failure Ratio", lambda v: f"{int(round(v * 100))}%"),
+        ("unique_users", "Unique Users", lambda v: f"{int(v)}"),
+        ("post_failure_success", "Post-Fail Success", lambda v: "Yes" if v >= 1 else "No"),
+        ("events_per_minute", "Burst Rate", lambda v: f"{v:.2f}/min"),
+    ]
+
+    # Index rule-based alerts by IP to distinguish Confirmed Anomalies vs ML Candidates
+    alerts_by_ip = defaultdict(list)
+    if isinstance(rule_alerts, list):
+        for alert in rule_alerts:
+            if not isinstance(alert, dict):
+                continue
+            for part in str(alert.get("source_ip") or "").split(","):
+                ip_part = part.strip()
+                if ip_part:
+                    alerts_by_ip[ip_part].append(alert)
 
     results = []
     for idx, prediction in enumerate(predictions):
@@ -191,34 +216,73 @@ def detect_anomalies(events):
         profile = profiles[ip]
         reasons = _explain_profile(profile, medians)
 
-        # Clearly distinguish high-volume behavioral anomalies from sparse 1-event statistical outliers
+        feature_contributions = []
+        for col_idx, (key, label, fmt) in enumerate(feature_defs):
+            val = float(matrix[idx, col_idx])
+            z = float((val - means[col_idx]) / stds[col_idx]) if stds[col_idx] > 0 else 0.0
+            feature_contributions.append({
+                "key": key,
+                "label": label,
+                "value": fmt(val),
+                "baseline_median": fmt(medians[key]),
+                "z_score": round(z, 2),
+                "elevated": z >= 0.75,
+            })
+
+        matched_rules = alerts_by_ip.get(ip, [])
+        strong_rules = [
+            r for r in matched_rules
+            if r.get("rule_type") in {
+                "compromise_after_failures",
+                "brute_force",
+                "password_spray",
+                "targeted_account",
+            }
+        ]
+
         if profile["total"] == 1 and profile["failed"] <= 1 and profile["post_failure_success"] == 0:
             status = "Low-Volume Outlier"
+            corroboration = "Single-event sparse baseline outlier (no rule-level brute-force pattern)"
+        elif strong_rules:
+            status = "Confirmed Anomaly"
+            rule_labels = ", ".join(sorted({r.get("rule_name", "") for r in strong_rules if r.get("rule_name")}))
+            corroboration = f"Corroborated by rule detection: {rule_labels}"
         else:
-            status = "Anomaly"
+            status = "ML Anomaly Candidate"
+            corroboration = "Statistical anomaly only (no threshold rule triggered; analyst review needed)"
 
         results.append({
             "source_ip": ip,
+            "is_doc_ip": is_documentation_ip(ip),
             "events": profile["total"],
             "failed_logins": profile["failed"],
             "successful_logins": profile["successful"],
             "unique_users": profile["unique_users"],
             "failure_ratio": profile["failure_ratio"],
             "post_failure_success": bool(profile["post_failure_success"]),
+            "events_per_minute": profile["events_per_minute"],
+            "feature_contributions": feature_contributions,
             "score": round(float(scores[idx]), 3),
             "status": status,
+            "corroboration": corroboration,
             "reasons": reasons,
             "explanation": "; ".join(reasons),
         })
 
-    results.sort(key=lambda r: (r["status"] == "Anomaly", -r["score"]), reverse=True)
+    priority = {"Confirmed Anomaly": 3, "ML Anomaly Candidate": 2, "Low-Volume Outlier": 1}
+    results.sort(key=lambda r: (priority.get(r["status"], 0), -r["score"]), reverse=True)
+
+    confirmed_cnt = sum(1 for r in results if r["status"] == "Confirmed Anomaly")
+    candidate_cnt = sum(1 for r in results if r["status"] == "ML Anomaly Candidate")
+    low_cnt = sum(1 for r in results if r["status"] == "Low-Volume Outlier")
     small_note = (
         f" Note: small sample baseline (<{SMALL_DATASET_IP_WARNING} IPs); treat single-event outliers cautiously."
         if len(ips) < SMALL_DATASET_IP_WARNING
         else ""
     )
     return results, (
-        f"Isolation Forest analyzed {len(ips)} source IPs across 6 standardized behavioral features "
-        f"({sum(1 for r in results if r['status'] == 'Anomaly')} behavioral anomalies, "
-        f"{sum(1 for r in results if r['status'] == 'Low-Volume Outlier')} low-volume outliers).{small_note}"
+        f"Isolation Forest analyzed {len(ips)} source IPs across 6 standardized features: "
+        f"{confirmed_cnt} confirmed anomalies, {candidate_cnt} ML candidates, "
+        f"{low_cnt} low-volume outliers. Decision scores < 0 indicate statistical isolation "
+        f"(not attack probability or risk score).{small_note}"
     )

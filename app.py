@@ -10,7 +10,12 @@ from pathlib import Path
 from flask import Flask, Response, jsonify, render_template, request
 
 from detector import analyze_events, get_mitre_mapping, parse_timestamp
-from ingestion import append_live_events, sanitize_csv_cell, validate_event_payload
+from ingestion import (
+    append_live_events,
+    is_documentation_ip,
+    sanitize_csv_cell,
+    validate_event_payload,
+)
 from investigator import correlate_incidents
 from ml_detector import detect_anomalies
 
@@ -198,6 +203,7 @@ def load_events():
                         if isinstance(item, dict):
                             entry = dict(item)
                             entry.setdefault("data_origin", "synthetic_sample")
+                            entry["is_doc_ip"] = is_documentation_ip(entry.get("source_ip"))
                             events.append(entry)
         except (OSError, json.JSONDecodeError):
             pass
@@ -215,6 +221,7 @@ def load_events():
                     if isinstance(item, dict):
                         entry = dict(item)
                         entry.setdefault("data_origin", "simulated")
+                        entry["is_doc_ip"] = is_documentation_ip(entry.get("source_ip"))
                         events.append(entry)
         except OSError:
             pass
@@ -253,6 +260,10 @@ def _empty_context():
         "incidents": [],
         "ml_alerts": [],
         "ml_message": "No events loaded.",
+        "ml_confirmed": 0,
+        "ml_candidates": 0,
+        "ml_low_volume": 0,
+        "unique_ip_count": 0,
         "total": 0,
         "critical": 0,
         "high": 0,
@@ -270,11 +281,13 @@ def build_dashboard_payload():
     """Run all detection, ML, and correlation engines and return the dashboard payload."""
     events = load_events()
     alerts = analyze_events(events)
-    ml_alerts, ml_message = detect_anomalies(events)
+    ml_alerts, ml_message = detect_anomalies(events, rule_alerts=alerts)
     incidents = correlate_incidents(events, alerts, ml_alerts)
 
     severity_counts = Counter(a["severity"] for a in alerts)
     origin_counts = Counter(ev.get("data_origin", "synthetic_sample") for ev in events)
+    ml_counts = Counter(m["status"] for m in ml_alerts)
+    unique_ip_count = len({str(ev.get("source_ip") or "").strip() for ev in events if isinstance(ev, dict) and ev.get("source_ip")})
     peak_risk = max((a["risk_score"] for a in alerts), default=0)
 
     return {
@@ -283,6 +296,10 @@ def build_dashboard_payload():
         "incidents": incidents,
         "ml_alerts": ml_alerts,
         "ml_message": ml_message,
+        "ml_confirmed": ml_counts.get("Confirmed Anomaly", 0),
+        "ml_candidates": ml_counts.get("ML Anomaly Candidate", 0),
+        "ml_low_volume": ml_counts.get("Low-Volume Outlier", 0),
+        "unique_ip_count": unique_ip_count,
         "total": len(events),
         "critical": severity_counts.get("CRITICAL", 0),
         "high": severity_counts.get("HIGH", 0),

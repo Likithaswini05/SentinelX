@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import app as sentinel_app
 from detector import analyze_events, classify_severity, get_mitre_mapping
-from ingestion import sanitize_csv_cell, validate_event_payload
+from ingestion import is_documentation_ip, sanitize_csv_cell, validate_event_payload
 from investigator import correlate_incidents
 from ml_detector import detect_anomalies
 
@@ -89,6 +89,9 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(alert["severity"], "CRITICAL")
         self.assertGreaterEqual(alert["risk_score"], 80)
         self.assertEqual(alert["mitre"]["technique"], "T1078")
+        self.assertNotIn("Credential Access", alert["mitre"]["tactic"])
+        self.assertIn("Initial Access", alert["mitre"]["tactic"])
+        self.assertIn("Defense Evasion", alert["mitre"]["tactic"])
 
     def test_password_spraying_maps_to_t1110_003(self):
         users = ["alice", "bob", "charlie", "david"]
@@ -105,6 +108,24 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]["rule_type"], "password_spray")
         self.assertEqual(alerts[0]["mitre"]["technique"], "T1110.003")
+
+    def test_two_users_do_not_trigger_password_spray(self):
+        events = [
+            {
+                "timestamp": "2026-11-01T11:00:00+00:00",
+                "source_ip": "198.51.100.98",
+                "event_type": "failed_login",
+                "username": "alice",
+            },
+            {
+                "timestamp": "2026-11-01T11:01:00+00:00",
+                "source_ip": "198.51.100.98",
+                "event_type": "failed_login",
+                "username": "bob",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15, spray_threshold=3)
+        self.assertFalse(any(a["rule_type"] == "password_spray" for a in alerts))
 
     def test_isolated_privileged_failure_not_falsely_mapped_to_mitre(self):
         events = [
@@ -142,6 +163,20 @@ class MLAndInvestigatorTests(unittest.TestCase):
         self.assertEqual(results, [])
         self.assertIn("Insufficient", msg)
 
+    def test_ml_normal_traffic_produces_zero_anomalies(self):
+        normal_events = [
+            {
+                "timestamp": f"2026-11-01T08:0{i}:00+00:00",
+                "source_ip": f"198.51.100.{10 + i}",
+                "event_type": "successful_login",
+                "username": f"staff{i}",
+            }
+            for i in range(7)
+        ]
+        results, msg = detect_anomalies(normal_events)
+        self.assertEqual(results, [])
+        self.assertIn("no statistical anomalies", msg.lower())
+
     def test_ml_repeatable_evaluation_on_synthetic_benchmark(self):
         normal_events = [
             {
@@ -175,16 +210,130 @@ class MLAndInvestigatorTests(unittest.TestCase):
         self.assertEqual(run1, run2)
         self.assertEqual(msg1, msg2)
 
-        behavioral = [item for item in run1 if item["status"] == "Anomaly"]
-        self.assertEqual([b["source_ip"] for b in behavioral], ["203.0.113.200"])
-        self.assertTrue(len(behavioral[0]["explanation"]) > 10)
-
         alerts = analyze_events(all_events)
-        incidents = correlate_incidents(all_events, alerts, run1)
+        run_with_rules, _ = detect_anomalies(all_events, rule_alerts=alerts)
+        confirmed = [item for item in run_with_rules if item["status"] == "Confirmed Anomaly"]
+        self.assertEqual([b["source_ip"] for b in confirmed], ["203.0.113.200"])
+        self.assertIn("Corroborated by rule detection", confirmed[0]["corroboration"])
+        self.assertTrue(len(confirmed[0]["explanation"]) > 10)
+        self.assertEqual(len(confirmed[0]["feature_contributions"]), 6)
+
+        # Without rule corroboration, a multi-event outlier is labeled ML Anomaly Candidate
+        candidates = [item for item in run1 if item["status"] == "ML Anomaly Candidate"]
+        self.assertEqual([c["source_ip"] for c in candidates], ["203.0.113.200"])
+
+        incidents = correlate_incidents(all_events, alerts, run_with_rules)
         self.assertEqual(len(incidents), 1)
         self.assertEqual(incidents[0]["incident_id"], "INC-001")
+        self.assertTrue(len(incidents[0]["risk_breakdown"]) >= 2)
+        self.assertEqual(
+            min(100, sum(f["points"] for f in incidents[0]["risk_breakdown"])),
+            incidents[0]["risk_score"],
+        )
+        self.assertTrue(len(incidents[0]["rule_evidence"]) >= 1)
+        self.assertTrue(len(incidents[0]["ml_evidence"]) >= 1)
+        self.assertIn("not proven compromise", incidents[0]["confidence_reason"].lower())
+        self.assertEqual(alerts[0]["incident_id"], "INC-001")
+        self.assertEqual(run_with_rules[0]["incident_id"], "INC-001")
         self.assertIn("Isolation Forest ML", incidents[0]["signals"])
         self.assertTrue(len(incidents[0]["playbook"]) >= 2)
+
+    def test_long_duration_separated_events_not_combined_into_one_incident(self):
+        # Reproduce the 5-day gap bug: 203.0.113.10 on Oct 26 vs 192.0.2.55 on Oct 31
+        events = [
+            {
+                "timestamp": f"2026-10-26T09:0{i}:00+00:00",
+                "source_ip": "203.0.113.10",
+                "event_type": "failed_login",
+                "username": "admin",
+            }
+            for i in range(5)
+        ] + [
+            {
+                "timestamp": "2026-10-26T09:05:00+00:00",
+                "source_ip": "203.0.113.10",
+                "event_type": "successful_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-10-31T12:25:29+00:00",
+                "source_ip": "192.0.2.55",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15)
+        # Should NOT create a false distributed targeted_account alert across 5 days
+        self.assertFalse(any(a["rule_type"] == "targeted_account" for a in alerts))
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 2)
+        self.assertEqual(incidents[0]["duration"], "5m 0s")
+        self.assertEqual(incidents[1]["duration"], "0s")
+
+    def test_unrelated_ips_and_users_stay_separate_incidents(self):
+        events = [
+            {
+                "timestamp": f"2026-11-01T10:0{i}:00+00:00",
+                "source_ip": "203.0.113.11",
+                "event_type": "failed_login",
+                "username": "ops1",
+            }
+            for i in range(4)
+        ] + [
+            {
+                "timestamp": f"2026-11-01T10:0{i}:00+00:00",
+                "source_ip": "198.51.100.44",
+                "event_type": "failed_login",
+                "username": "ops2",
+            }
+            for i in range(4)
+        ]
+        alerts = analyze_events(events, window_minutes=15)
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 2)
+        self.assertEqual(incidents[0]["source_ips"], ["203.0.113.11"])
+        self.assertEqual(incidents[1]["source_ips"], ["198.51.100.44"])
+
+    def test_multiple_ips_within_window_correlate_as_distributed_targeting(self):
+        events = [
+            {
+                "timestamp": "2026-11-01T10:00:00+00:00",
+                "source_ip": "203.0.113.11",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-11-01T10:02:00+00:00",
+                "source_ip": "203.0.113.11",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-11-01T10:03:00+00:00",
+                "source_ip": "203.0.113.11",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-11-01T10:04:00+00:00",
+                "source_ip": "198.51.100.44",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15)
+        self.assertTrue(any(a["rule_type"] == "targeted_account" for a in alerts))
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["source_ips"], ["198.51.100.44", "203.0.113.11"])
+        self.assertEqual(incidents[0]["duration"], "4m 0s")
+
+    def test_documentation_ip_identification(self):
+        self.assertTrue(is_documentation_ip("192.0.2.55"))
+        self.assertTrue(is_documentation_ip("198.51.100.30"))
+        self.assertTrue(is_documentation_ip("203.0.113.10"))
+        self.assertTrue(is_documentation_ip("2001:db8::1"))
+        self.assertFalse(is_documentation_ip("8.8.8.8"))
 
 
 class IngestionAndFlaskTests(unittest.TestCase):
@@ -236,6 +385,14 @@ class IngestionAndFlaskTests(unittest.TestCase):
         self.assertIn("incidents", data)
         self.assertIn("alerts", data)
         self.assertIn("ml_alerts", data)
+        self.assertIn("ml_confirmed", data)
+        self.assertIn("ml_candidates", data)
+        self.assertIn("ml_low_volume", data)
+        self.assertIn("unique_ip_count", data)
+        self.assertEqual(
+            data["ml_confirmed"] + data["ml_candidates"] + data["ml_low_volume"],
+            len(data["ml_alerts"]),
+        )
 
         r_405 = self.client.get("/api/ingest")
         self.assertEqual(r_405.status_code, 405)

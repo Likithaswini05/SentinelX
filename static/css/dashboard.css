@@ -40,6 +40,7 @@ body {
     color: var(--text-primary);
     line-height: 1.5;
     min-height: 100vh;
+    overflow-x: hidden;
 }
 
 .mono {
@@ -156,6 +157,17 @@ body {
 .btn-sm {
     padding: 5px 10px;
     font-size: 12px;
+}
+
+.btn-active {
+    border-color: var(--accent);
+    background: #172742;
+    color: var(--accent);
+}
+
+.subnav a.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
 }
 
 .subnav {
@@ -537,6 +549,118 @@ tbody tr:hover {
 .badge-low { color: #7dd3fc; background: var(--low-bg); border: 1px solid rgba(56, 189, 248, 0.35); }
 .badge-normal { color: #86efac; background: var(--normal-bg); border: 1px solid rgba(34, 197, 94, 0.35); }
 .badge-origin { color: #cbd5e1; background: #1e293b; border: 1px solid #334155; }
+.badge-sample { color: #cbd5e1; background: #1e293b; border: 1px solid #475569; }
+.badge-simulated { color: #d8b4fe; background: rgba(168, 85, 247, 0.14); border: 1px solid rgba(168, 85, 247, 0.35); }
+.badge-ingested { color: #5eead4; background: rgba(20, 184, 166, 0.14); border: 1px solid rgba(20, 184, 166, 0.35); }
+.badge-docip { color: #93c5fd; background: rgba(59, 130, 246, 0.12); border: 1px solid rgba(59, 130, 246, 0.35); }
+
+.factor-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 6px;
+}
+
+.factor-list li {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.factor-pts {
+    font-family: var(--mono);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.empty-state {
+    background: var(--bg-elevated);
+    border: 1px dashed var(--border-strong);
+    border-radius: 8px;
+    padding: 20px;
+    text-align: center;
+    color: var(--text-secondary);
+}
+
+.empty-state h4 {
+    color: var(--text-primary);
+    font-size: 14px;
+    margin-bottom: 6px;
+}
+
+.empty-state p {
+    font-size: 13px;
+    margin-bottom: 12px;
+}
+
+.ingest-outcome {
+    margin-top: 12px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 12px;
+    font-size: 13px;
+}
+
+.ingest-outcome-actions {
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.explainer-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.explainer-box {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+}
+
+.explainer-box h4 {
+    color: var(--accent);
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 5px;
+}
+
+.feature-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 6px;
+}
+
+.feature-chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--bg-app);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+}
+
+.feature-chip.elevated {
+    border-color: rgba(251, 146, 60, 0.55);
+    color: #fdba74;
+    background: rgba(251, 146, 60, 0.1);
+}
+
+@media (max-width: 1120px) {
+    .explainer-grid {
+        grid-template-columns: 1fr;
+    }
+}
 
 .risk-meter {
     display: flex;
@@ -729,19 +853,54 @@ footer {
 
 @media (max-width: 1120px) {
     .kpi-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
     .grid-2, .investigation-split {
         grid-template-columns: 1fr;
     }
+    .kpi-card, .panel, .incident-detail {
+        min-width: 0;
+    }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
+    .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .topbar {
+        padding: 12px 16px;
+    }
+    .subnav {
+        padding: 8px 16px;
+    }
+    .container {
+        padding: 16px 16px 36px;
+    }
+    .toolbar {
+        width: 100%;
+    }
+    .toolbar .input, .toolbar .select {
+        flex: 1 1 160px;
+    }
+}
+
+@media (max-width: 480px) {
     .topbar, .container {
-        padding-left: 14px;
-        padding-right: 14px;
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+    .topbar-actions {
+        width: 100%;
+    }
+    .topbar-actions .btn {
+        flex: 1 1 auto;
+        justify-content: center;
     }
     .kpi-grid {
         grid-template-columns: 1fr;
+    }
+    .sev-row {
+        grid-template-columns: 82px 1fr 36px;
+        gap: 8px;
     }
 }

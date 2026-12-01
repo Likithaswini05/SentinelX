@@ -21,6 +21,24 @@ ALLOWED_ORIGINS = {
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_.@\-]{1,64}$")
 MAX_BATCH_SIZE = 500
 
+DOC_IP_NETWORKS = (
+    ipaddress.ip_network("192.0.2.0/24"),      # RFC 5737 TEST-NET-1
+    ipaddress.ip_network("198.51.100.0/24"),   # RFC 5737 TEST-NET-2
+    ipaddress.ip_network("203.0.113.0/24"),    # RFC 5737 TEST-NET-3
+    ipaddress.ip_network("2001:db8::/32"),     # RFC 3849 Documentation IPv6
+)
+
+
+def is_documentation_ip(ip_str):
+    """Return True if ip_str belongs to an RFC 5737 / RFC 3849 documentation-reserved range."""
+    if not ip_str or not isinstance(ip_str, str):
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    return any(addr in net for net in DOC_IP_NETWORKS)
+
 
 def sanitize_csv_cell(value):
     """Neutralize spreadsheet formula injection characters in CSV cells."""
