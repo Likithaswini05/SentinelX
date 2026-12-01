@@ -1,432 +1,277 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
-    <title>SentinelX | Security Operations Center</title>
-
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: Arial, sans-serif;
-            background: #0b1120;
-            color: #e5e7eb;
-            padding: 25px;
-        }
-
-        header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 15px;
-            margin-bottom: 30px;
-        }
-
-        header h1 {
-            color: #38bdf8;
-            font-size: 32px;
-        }
-
-        header p {
-            color: #94a3b8;
-            margin-top: 8px;
-        }
-
-        .status {
-            background: #12352f;
-            color: #4ade80;
-            padding: 11px 16px;
-            border-radius: 8px;
-            font-size: 13px;
-        }
-
-        .cards {
-            display: grid;
-            grid-template-columns: repeat(
-                auto-fit, minmax(190px, 1fr)
-            );
-            gap: 18px;
-            margin-bottom: 28px;
-        }
-
-        .card {
-            background: #172033;
-            border: 1px solid #263449;
-            border-radius: 12px;
-            padding: 23px;
-        }
-
-        .card h3 {
-            color: #94a3b8;
-            font-size: 14px;
-            font-weight: normal;
-        }
-
-        .number {
-            font-size: 32px;
-            font-weight: bold;
-            margin-top: 16px;
-        }
-
-        .blue { color: #38bdf8; }
-        .red { color: #f87171; }
-        .yellow { color: #fbbf24; }
-        .green { color: #4ade80; }
-
-        .panel {
-            background: #172033;
-            border: 1px solid #263449;
-            border-radius: 12px;
-            padding: 23px;
-            margin-bottom: 25px;
-            overflow-x: auto;
-        }
-
-        .panel h2 {
-            font-size: 21px;
-            margin-bottom: 12px;
-            color: #f1f5f9;
-        }
-
-        .subtitle {
-            color: #94a3b8;
-            font-size: 13px;
-            margin-bottom: 20px;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            min-width: 650px;
-        }
-
-        th, td {
-            padding: 14px 12px;
-            text-align: left;
-            border-bottom: 1px solid #334155;
-            font-size: 13px;
-            vertical-align: top;
-        }
-
-        th {
-            color: #38bdf8;
-            background: #111a2d;
-        }
-
-        td {
-            color: #cbd5e1;
-        }
-
-        .badge {
-            display: inline-block;
-            padding: 5px 9px;
-            border-radius: 5px;
-            font-weight: bold;
-            font-size: 11px;
-        }
-
-        .high {
-            color: #fca5a5;
-            background: #451a1a;
-        }
-
-        .medium {
-            color: #fcd34d;
-            background: #422006;
-        }
-
-        .normal {
-            color: #86efac;
-            background: #14352a;
-        }
-
-        .timeline-item {
-            border-left: 2px solid #38bdf8;
-            padding: 5px 0 18px 18px;
-            margin-left: 5px;
-        }
-
-        .timeline-item p {
-            margin-bottom: 6px;
-            overflow-wrap: anywhere;
-        }
-
-        .timeline-time {
-            color: #94a3b8;
-            font-size: 12px;
-        }
-
-        .message {
-            color: #94a3b8;
-            line-height: 1.7;
-            margin: 10px 0;
-        }
-
-        .download-btn {
-            display: inline-block;
-            margin-top: 20px;
-            padding: 12px 18px;
-            background: #0284c7;
-            color: white;
-            border-radius: 7px;
-            text-decoration: none;
-            font-weight: bold;
-        }
-
-        .download-btn:hover {
-            background: #0369a1;
-        }
-
-        footer {
-            text-align: center;
-            color: #64748b;
-            font-size: 12px;
-            padding: 18px;
-        }
-
-        @media (max-width: 600px) {
-            body {
-                padding: 14px;
-            }
-
-            header h1 {
-                font-size: 26px;
-            }
-
-            .panel {
-                padding: 15px;
-            }
-        }
-    </style>
+    <title>SentinelX | SOC Threat Detection &amp; Investigation</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
 </head>
-
 <body>
 
-<!-- HEADER -->
-<header>
-    <div>
-        <h1>SentinelX</h1>
-        <p>Threat Hunting &amp; Security Investigation Platform</p>
+<header class="topbar">
+    <div class="brand">
+        <div class="brand-mark">SX</div>
+        <div>
+            <h1>SentinelX</h1>
+            <p>AI-Assisted Threat Hunting &amp; Explainable SOC Investigation</p>
+        </div>
     </div>
 
-    <div class="status">
-        ● LOCAL DASHBOARD RUNNING
+    <div class="topbar-actions">
+        <span class="env-pill" title="Uses synthetic sample baseline plus validated simulated/ingested logs">
+            <span class="env-dot"></span>
+            PROTOTYPE · SYNTHETIC + INGESTED LOGS
+        </span>
+        <span id="poll-status" class="muted mono"></span>
+        <button type="button" id="auto-refresh-btn" class="btn">Auto-Refresh: ON</button>
+        <button type="button" id="open-ingest-btn" class="btn">+ Ingest JSON Logs</button>
+        <a class="btn btn-primary" href="/report">Export CSV Report</a>
     </div>
 </header>
 
-<!-- SUMMARY CARDS -->
-<section class="cards">
+<nav class="subnav" aria-label="Dashboard sections">
+    <a href="#overview">Overview</a>
+    <a href="#investigations">Explainable Investigations</a>
+    <a href="#alerts">Threat Alerts &amp; Risk</a>
+    <a href="#ml-engine">ML Anomaly Engine</a>
+    <a href="#mitre">MITRE ATT&amp;CK</a>
+    <a href="#events">Event Explorer</a>
+</nav>
 
-    <div class="card">
-        <h3>Total Security Events</h3>
-        <div class="number blue">{{ total }}</div>
+<main class="container">
+    <!-- KPI OVERVIEW -->
+    <section id="overview" class="kpi-grid">
+        <article class="kpi-card">
+            <div class="kpi-label">Total Security Events</div>
+            <div id="kpi-total" class="kpi-value c-accent">{{ total }}</div>
+            <div id="kpi-origin-meta" class="kpi-meta">
+                {{ origin_counts.synthetic_sample }} Sample · {{ origin_counts.simulated }} Simulated · {{ origin_counts.ingested_external }} Ingested
+            </div>
+        </article>
+
+        <article class="kpi-card">
+            <div class="kpi-label">Critical / High Alerts</div>
+            <div id="kpi-crit-high" class="kpi-value c-critical">{{ critical + high }}</div>
+            <div id="kpi-crit-meta" class="kpi-meta">{{ critical }} Critical · {{ high }} High</div>
+        </article>
+
+        <article class="kpi-card">
+            <div class="kpi-label">Correlated Incidents</div>
+            <div id="kpi-incidents" class="kpi-value c-high">{{ incidents|length }}</div>
+            <div class="kpi-meta">Multi-signal investigation cases</div>
+        </article>
+
+        <article class="kpi-card">
+            <div class="kpi-label">ML Behavioral Anomalies</div>
+            <div id="kpi-ml" class="kpi-value c-medium">{{ ml_alerts|selectattr('status', 'equalto', 'Anomaly')|list|length }}</div>
+            <div id="kpi-ml-meta" class="kpi-meta">Isolation Forest (6 features)</div>
+        </article>
+
+        <article class="kpi-card">
+            <div class="kpi-label">Peak Risk Score</div>
+            <div id="kpi-peak-risk" class="kpi-value c-normal">{{ peak_risk }}/100</div>
+            <div class="kpi-meta">Weighted 0–100 behavioral risk</div>
+        </article>
+    </section>
+
+    <!-- ANALYTICS CHARTS -->
+    <section class="grid-2">
+        <div class="panel">
+            <div class="panel-header">
+                <div>
+                    <h2 class="panel-title">Threat Severity Distribution</h2>
+                    <p class="panel-subtitle">Rule-based alerts grouped by 0–100 risk tier</p>
+                </div>
+            </div>
+            <div id="severity-bars" class="sev-bars"></div>
+        </div>
+
+        <div class="panel">
+            <div class="panel-header">
+                <div>
+                    <h2 class="panel-title">Authentication Activity Timeline</h2>
+                    <p class="panel-subtitle">Failed vs. successful logins across UTC time buckets</p>
+                </div>
+            </div>
+            <div id="activity-chart" class="chart-wrap"></div>
+            <div class="chart-legend">
+                <span><span class="legend-dot dot-fail"></span>Failed Login</span>
+                <span><span class="legend-dot dot-success"></span>Successful Login</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- EXPLAINABLE THREAT INVESTIGATION ENGINE -->
+    <section id="investigations" class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">Explainable Threat Investigation Engine</h2>
+                <p class="panel-subtitle">
+                    Correlates rule alerts, Isolation Forest outliers, and cross-IP targeting into evidence-backed incident timelines
+                </p>
+            </div>
+        </div>
+
+        <div class="investigation-split">
+            <div id="incident-list" class="incident-list"></div>
+            <div id="incident-detail" class="incident-detail"></div>
+        </div>
+    </section>
+
+    <!-- THREAT ALERTS TABLE -->
+    <section id="alerts" class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">Threat Detection Alerts &amp; Risk Breakdown</h2>
+                <p class="panel-subtitle">
+                    Behavioral rules: Brute Force, Post-Failure Compromise, Password Spraying, and Distributed Targeting
+                </p>
+            </div>
+            <div class="toolbar">
+                <input id="alert-search" class="input" type="search" placeholder="Search IP, rule, user, MITRE...">
+                <select id="alert-severity-filter" class="select" aria-label="Filter alerts by severity">
+                    <option value="ALL">All Severities</option>
+                    <option value="CRITICAL">Critical</option>
+                    <option value="HIGH">High</option>
+                    <option value="MEDIUM">Medium</option>
+                    <option value="LOW">Low</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Detection &amp; Summary</th>
+                        <th>Source IP(s)</th>
+                        <th>Target User(s)</th>
+                        <th>Failed / Total</th>
+                        <th>Risk Score &amp; Factors</th>
+                        <th>Severity</th>
+                        <th>MITRE</th>
+                    </tr>
+                </thead>
+                <tbody id="alerts-tbody"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- ML ANOMALY DETECTION -->
+    <section id="ml-engine" class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">ML Anomaly Detection (Isolation Forest)</h2>
+                <p id="ml-message" class="panel-subtitle">{{ ml_message }}</p>
+            </div>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Source IP</th>
+                        <th>Classification</th>
+                        <th>Decision Score</th>
+                        <th>Volume &amp; Failure Rate</th>
+                        <th>Unique Users</th>
+                        <th>Explainable Feature Drivers</th>
+                    </tr>
+                </thead>
+                <tbody id="ml-tbody"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- MITRE ATT&CK -->
+    <section id="mitre" class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">MITRE ATT&amp;CK Technique Mapping</h2>
+                <p class="panel-subtitle">
+                    Analytical technique classifications derived from observed authentication patterns (requires SOC verification)
+                </p>
+            </div>
+        </div>
+        <div id="mitre-grid" class="mitre-grid"></div>
+    </section>
+
+    <!-- SECURITY EVENT EXPLORER -->
+    <section id="events" class="panel">
+        <div class="panel-header">
+            <div>
+                <h2 class="panel-title">Security Event Explorer</h2>
+                <p id="event-count-label" class="panel-subtitle">Showing {{ total }} events</p>
+            </div>
+            <div class="toolbar">
+                <input id="event-search" class="input" type="search" placeholder="Search IP or username...">
+                <select id="event-type-filter" class="select" aria-label="Filter by event type">
+                    <option value="ALL">All Event Types</option>
+                    <option value="failed_login">Failed Login</option>
+                    <option value="successful_login">Successful Login</option>
+                </select>
+                <select id="event-origin-filter" class="select" aria-label="Filter by data origin">
+                    <option value="ALL">All Origins</option>
+                    <option value="synthetic_sample">Synthetic Sample</option>
+                    <option value="simulated">Simulated</option>
+                    <option value="ingested_external">Ingested External</option>
+                </select>
+                <button type="button" id="view-table-btn" class="btn btn-sm">Table</button>
+                <button type="button" id="view-timeline-btn" class="btn btn-sm">Timeline</button>
+            </div>
+        </div>
+
+        <div id="events-table-wrap" class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Timestamp (UTC)</th>
+                        <th>Source IP</th>
+                        <th>Username</th>
+                        <th>Event Type</th>
+                        <th>Origin</th>
+                    </tr>
+                </thead>
+                <tbody id="events-tbody"></tbody>
+            </table>
+        </div>
+
+        <div id="events-timeline-wrap" class="timeline-feed is-hidden"></div>
+    </section>
+</main>
+
+<!-- STRUCTURED JSON INGESTION MODAL -->
+<div id="ingest-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ingest-title">
+    <div class="modal">
+        <div class="panel-header">
+            <div>
+                <h2 id="ingest-title" class="panel-title">Ingest Structured JSON Security Events</h2>
+                <p class="panel-subtitle">
+                    Validates IP format, event_type, username, and ISO-8601 timestamp before appending to live_events.jsonl
+                </p>
+            </div>
+            <button type="button" id="close-ingest-btn" class="btn btn-sm">Close</button>
+        </div>
+
+        <div class="toolbar">
+            <button type="button" id="sample-external-btn" class="btn btn-sm">Load External Log Example</button>
+            <button type="button" id="sample-spray-btn" class="btn btn-sm">Load Simulated Password Spray (Test)</button>
+        </div>
+
+        <textarea id="ingest-json-input" class="textarea" placeholder='[{"source_ip":"203.0.113.45","event_type":"failed_login","username":"admin"}]'></textarea>
+
+        <div class="toolbar toolbar-end">
+            <button type="button" id="submit-ingest-btn" class="btn btn-primary">Validate &amp; Ingest</button>
+        </div>
+        <div id="ingest-status" class="status-banner"></div>
     </div>
+</div>
 
-    <div class="card">
-        <h3>High Severity Alerts</h3>
-        <div class="number red">{{ high }}</div>
-    </div>
-
-    <div class="card">
-        <h3>Flagged Source IPs</h3>
-        <div class="number yellow">{{ alerts|length }}</div>
-    </div>
-
-    <div class="card">
-        <h3>ML Anomalies</h3>
-        <div class="number green">{{ ml_alerts|length }}</div>
-    </div>
-
-</section>
-
-<!-- THREAT ALERTS -->
-<section class="panel">
-    <h2>Threat Detection Alerts</h2>
-
-    <p class="subtitle">
-        Rule-based detection of repeated failed login attempts
-    </p>
-
-    <table>
-        <thead>
-            <tr>
-                <th>Source IP</th>
-                <th>Failed Attempts</th>
-                <th>Severity</th>
-                <th>Risk Score</th>
-                <th>Recommendation</th>
-            </tr>
-        </thead>
-
-        <tbody>
-            {% for alert in alerts %}
-            <tr>
-                <td>{{ alert.source_ip }}</td>
-
-                <td>{{ alert.failed_attempts }}</td>
-
-                <td>
-                    <span class="badge {{ alert.severity|lower }}">
-                        {{ alert.severity }}
-                    </span>
-                </td>
-
-                <td>{{ alert.risk_score }}/100</td>
-
-                <td>{{ alert.recommendation }}</td>
-            </tr>
-            {% else %}
-            <tr>
-                <td colspan="5">
-                    No rule-based alerts detected.
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-</section>
-
-<!-- MITRE ATT&CK -->
-<section class="panel">
-    <h2>MITRE ATT&amp;CK Mapping</h2>
-
-    <p class="subtitle">
-        Suggested technique mapping for detected login activity
-    </p>
-
-    <table>
-        <thead>
-            <tr>
-                <th>Source IP</th>
-                <th>Technique ID</th>
-                <th>Technique</th>
-                <th>Tactic</th>
-            </tr>
-        </thead>
-
-        <tbody>
-            {% for alert in alerts %}
-            <tr>
-                <td>{{ alert.source_ip }}</td>
-                <td>{{ alert.mitre.technique }}</td>
-                <td>{{ alert.mitre.name }}</td>
-                <td>{{ alert.mitre.tactic }}</td>
-            </tr>
-            {% else %}
-            <tr>
-                <td colspan="4">
-                    No mapped alerts available.
-                </td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-
-    <a class="download-btn" href="/report">
-        Download Incident Report (CSV)
-    </a>
-</section>
-
-<!-- MACHINE LEARNING -->
-<section class="panel">
-    <h2>ML Anomaly Detection</h2>
-
-    <p class="subtitle">
-        Isolation Forest analysis of activity patterns by source IP
-    </p>
-
-    <p class="message">{{ ml_message }}</p>
-
-    {% if ml_alerts %}
-    <table>
-        <thead>
-            <tr>
-                <th>Source IP</th>
-                <th>Total Events</th>
-                <th>Failed Logins</th>
-                <th>ML Status</th>
-                <th>Decision Score</th>
-            </tr>
-        </thead>
-
-        <tbody>
-            {% for item in ml_alerts %}
-            <tr>
-                <td>{{ item.source_ip }}</td>
-                <td>{{ item.events }}</td>
-                <td>{{ item.failed_logins }}</td>
-                <td>
-                    <span class="badge high">
-                        {{ item.status }}
-                    </span>
-                </td>
-                <td>{{ item.score }}</td>
-            </tr>
-            {% endfor %}
-        </tbody>
-    </table>
-    {% else %}
-    <p class="message">
-        No anomalies reported, or the current dataset does not
-        contain a clearly unusual pattern.
-    </p>
-    {% endif %}
-</section>
-
-<!-- SECURITY EVENT TIMELINE -->
-<section class="panel">
-    <h2>Security Event Timeline</h2>
-
-    <p class="subtitle">
-        Events loaded from the local JSON dataset
-    </p>
-
-    {% for event in events %}
-    <div class="timeline-item">
-
-        <p>
-            <strong>
-                {{ event.event_type|replace("_", " ")|title }}
-            </strong>
-            — {{ event.source_ip }}
-        </p>
-
-        <p>
-            Username: {{ event.username }}
-        </p>
-
-        <p class="timeline-time">
-            {{ event.timestamp }}
-        </p>
-
-    </div>
-    {% else %}
-    <p class="message">
-        No security events available.
-    </p>
-    {% endfor %}
-</section>
-
-<!-- FOOTER -->
 <footer>
-    SentinelX Security Analytics Prototype<br><br>
-    Uses synthetic sample logs. Alerts require further investigation.
+    SentinelX — Cybersecurity Threat Detection &amp; Investigation Prototype · Built with Python, Flask &amp; Scikit-learn · Baseline includes synthetic sample logs; all alerts require analyst verification.
 </footer>
 
-<script>
-    // Refresh the dashboard to load newly appended log events.
-    setInterval(function () {
-        window.location.reload();
-    }, 5000);
-</script>
-
+<script id="dashboard-bootstrap" type="application/json">{{ dashboard_payload | tojson }}</script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
 </body>
 </html>

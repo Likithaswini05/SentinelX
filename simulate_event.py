@@ -1,30 +1,35 @@
+"""Interactive CLI utility to append a validated simulated security event to live_events.jsonl."""
 
-import json
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 
-data_dir = Path(__file__).resolve().parent / "data"
-data_dir.mkdir(exist_ok=True)
+from ingestion import append_live_events, validate_and_normalize_event
 
-live_file = data_dir / "live_events.jsonl"
+DATA_DIR = Path(__file__).resolve().parent / "data"
+LIVE_FILE = DATA_DIR / "live_events.jsonl"
 
-ip = input("Enter test source IP: ").strip()
-username = input("Enter test username: ").strip()
-event_type = input(
-    "Event type (failed_login/successful_login): "
-).strip()
 
-if event_type not in ("failed_login", "successful_login"):
-    print("Invalid event type.")
-else:
-    event = {
+def main():
+    ip = input("Enter test source IP: ").strip()
+    username = input("Enter test username: ").strip()
+    event_type = input("Event type (failed_login/successful_login): ").strip()
+
+    raw_event = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "source_ip": ip,
         "event_type": event_type,
-        "username": username
+        "username": username,
+        "data_origin": "simulated",
     }
 
-    with open(live_file, "a", encoding="utf-8") as file:
-        file.write(json.dumps(event) + "\n")
+    normalized, error = validate_and_normalize_event(raw_event, default_origin="simulated")
+    if error:
+        print(f"Validation error: {error}")
+        return
 
-    print("Test event added to live log.")
+    append_live_events(LIVE_FILE, [normalized])
+    print("Simulated test event validated and added to data/live_events.jsonl.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,28 +1,516 @@
+"""Rule-based security event detection, risk scoring, and MITRE ATT&CK mapping."""
 
-from collections import Counter
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import os
+
+PRIVILEGED_ACCOUNTS = {
+    "admin",
+    "administrator",
+    "root",
+    "sysadmin",
+    "superuser",
+    "ubuntu",
+    "ec2-user",
+    "postgres",
+    "sa",
+}
+
+DEFAULT_WINDOW_MINUTES = int(os.environ.get("SENTINELX_BRUTE_FORCE_WINDOW_MINUTES", 15))
+DEFAULT_FAILED_THRESHOLD = int(os.environ.get("SENTINELX_BRUTE_FORCE_THRESHOLD", 3))
+DEFAULT_SPRAY_THRESHOLD = int(os.environ.get("SENTINELX_SPRAY_THRESHOLD", 3))
+
+MITRE_TECHNIQUES = {
+    "brute_force": {
+        "technique": "T1110.001",
+        "name": "Brute Force: Password Guessing",
+        "tactic": "Credential Access",
+        "url": "https://attack.mitre.org/techniques/T1110/001/",
+        "rationale": (
+            "Repeated failed authentication attempts from a single source within a "
+            "short time window indicate automated or manual password guessing."
+        ),
+    },
+    "compromise_after_failures": {
+        "technique": "T1078",
+        "name": "Valid Accounts",
+        "tactic": "Initial Access / Credential Access",
+        "url": "https://attack.mitre.org/techniques/T1078/",
+        "rationale": (
+            "A successful authentication following repeated failed attempts on the same "
+            "source/account indicates potentially compromised credentials."
+        ),
+    },
+    "password_spray": {
+        "technique": "T1110.003",
+        "name": "Brute Force: Password Spraying",
+        "tactic": "Credential Access",
+        "url": "https://attack.mitre.org/techniques/T1110/003/",
+        "rationale": (
+            "Failed logins distributed across multiple distinct usernames from one "
+            "source IP within a short window align with horizontal password spraying."
+        ),
+    },
+    "targeted_account": {
+        "technique": "T1110",
+        "name": "Brute Force",
+        "tactic": "Credential Access",
+        "url": "https://attack.mitre.org/techniques/T1110/",
+        "rationale": (
+            "Multiple distinct source IPs failing authentication against the same "
+            "account within the observation window indicates distributed targeting."
+        ),
+    },
+}
 
 
-def analyze_events(events):
-    failed_logins = Counter()
+def parse_timestamp(value):
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime, or None."""
+    if not value or not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def classify_severity(score):
+    """Map a 0-100 risk score into LOW, MEDIUM, HIGH, or CRITICAL."""
+    if score >= 80:
+        return "CRITICAL"
+    if score >= 60:
+        return "HIGH"
+    if score >= 35:
+        return "MEDIUM"
+    return "LOW"
+
+
+def get_mitre_mapping(alert):
+    """Return the MITRE ATT&CK mapping dictionary for a supported alert rule, or None."""
+    rule_type = alert.get("rule_type") if isinstance(alert, dict) else None
+    mapping = MITRE_TECHNIQUES.get(rule_type)
+    if mapping is None:
+        return None
+    result = dict(mapping)
+    if isinstance(alert, dict) and alert.get("detection_reasons"):
+        result["evidence"] = "; ".join(alert["detection_reasons"])
+    return result
+
+
+def _best_window_slice(entries, window_minutes):
+    """Return the subset of chronological entries forming the densest time window."""
+    timestamped = [e for e in entries if e["ts"] is not None]
+    if not timestamped:
+        return entries
+
+    timestamped.sort(key=lambda e: e["ts"])
+    window = timedelta(minutes=max(1, window_minutes))
+    left = 0
+    best_slice = timestamped[:1]
+
+    for right in range(len(timestamped)):
+        while timestamped[right]["ts"] - timestamped[left]["ts"] > window:
+            left += 1
+        candidate = timestamped[left : right + 1]
+        if len(candidate) > len(best_slice):
+            best_slice = candidate
+
+    return best_slice
+
+
+def _calculate_risk_score(
+    failed_count,
+    window_failed_count,
+    window_minutes,
+    has_post_failure_success,
+    privileged_targeted,
+    distinct_users,
+    distinct_ips=1,
+):
+    """Calculate a deterministic 0-100 risk score with transparent factor breakdown."""
+    factors = []
+
+    volume_pts = min(35, failed_count * 7)
+    if volume_pts > 0:
+        factors.append({
+            "label": "Failed Login Volume",
+            "points": volume_pts,
+            "detail": f"{failed_count} failed attempt(s) observed (+{volume_pts} pts)",
+        })
+
+    if window_failed_count >= 3:
+        burst_pts = min(20, 10 + (window_failed_count - 3) * 3)
+        factors.append({
+            "label": "Time-Window Burst",
+            "points": burst_pts,
+            "detail": (
+                f"{window_failed_count} failures within {window_minutes}-minute window "
+                f"(+{burst_pts} pts)"
+            ),
+        })
+
+    if has_post_failure_success:
+        compromise_pts = 25
+        factors.append({
+            "label": "Post-Failure Success",
+            "points": compromise_pts,
+            "detail": "Successful login occurred after repeated failures (+25 pts)",
+        })
+
+    if privileged_targeted:
+        priv_pts = 15
+        factors.append({
+            "label": "Privileged Account Targeted",
+            "points": priv_pts,
+            "detail": "Targeted account belongs to high-value/privileged role (+15 pts)",
+        })
+
+    if distinct_users >= 3:
+        spray_pts = min(15, distinct_users * 4)
+        factors.append({
+            "label": "Multi-User Targeting",
+            "points": spray_pts,
+            "detail": f"{distinct_users} distinct usernames targeted (+{spray_pts} pts)",
+        })
+
+    if distinct_ips >= 2:
+        dist_pts = min(15, distinct_ips * 6)
+        factors.append({
+            "label": "Distributed Source IPs",
+            "points": dist_pts,
+            "detail": f"{distinct_ips} distinct source IPs involved (+{dist_pts} pts)",
+        })
+
+    total_score = min(100, sum(f["points"] for f in factors))
+    return total_score, factors
+
+
+def _build_guidance(rule_type, source_ip, usernames):
+    """Build clear explanation and actionable remediation steps for an alert."""
+    users_text = ", ".join(sorted(usernames)) if usernames else "unknown"
+
+    if rule_type == "compromise_after_failures":
+        return {
+            "summary": (
+                f"Source {source_ip} logged repeated failures followed by a successful "
+                f"authentication on account(s): {users_text}."
+            ),
+            "why_suspicious": (
+                "Repeated authentication failures immediately preceding a valid login "
+                "indicate password guessing may have succeeded or valid credentials were obtained."
+            ),
+            "recommendation": (
+                f"Verify session legitimacy for {users_text}, revoke active tokens, "
+                f"enforce MFA, and block/rate-limit {source_ip}."
+            ),
+            "remediation_steps": [
+                f"Confirm immediately with the owner of '{users_text}' whether the login from {source_ip} was authorized.",
+                f"Revoke active sessions/tokens and rotate credentials for {users_text} if unverified.",
+                f"Block or temporarily quarantine {source_ip} at the firewall/WAF and review downstream audit logs.",
+                "Require MFA and account lockout thresholds on authentication endpoints.",
+            ],
+        }
+
+    if rule_type == "password_spray":
+        return {
+            "summary": (
+                f"Source {source_ip} attempted failed logins across {len(usernames)} "
+                f"distinct accounts ({users_text})."
+            ),
+            "why_suspicious": (
+                "Testing passwords across multiple usernames within a short window avoids "
+                "per-account lockout thresholds and aligns with password spraying."
+            ),
+            "recommendation": (
+                f"Rate-limit or block {source_ip}, audit targeted accounts for weak passwords, "
+                "and check for any subsequent successful logins."
+            ),
+            "remediation_steps": [
+                f"Block or apply strict rate-limiting to {source_ip}.",
+                "Audit all targeted accounts for password reuse or weak/default credentials.",
+                "Enable smart lockout and anomalous IP velocity rules across identity providers.",
+            ],
+        }
+
+    if rule_type == "targeted_account":
+        return {
+            "summary": (
+                f"Account '{users_text}' experienced failed login attempts from multiple "
+                "distinct source IP addresses."
+            ),
+            "why_suspicious": (
+                "Distributed failures against a single username within the observation window "
+                "can indicate coordinated brute force or credential stuffing."
+            ),
+            "recommendation": (
+                f"Harden '{users_text}' with MFA, restrict remote administrative login, "
+                "and monitor all source IPs targeting this account."
+            ),
+            "remediation_steps": [
+                f"Verify MFA enforcement and strong password policy for '{users_text}'.",
+                "Restrict administrative logins by VPN, bastion host, or IP allowlist.",
+                "Correlate all source IPs targeting this username for timing patterns.",
+            ],
+        }
+
+    if rule_type == "suspicious_auth_pattern":
+        return {
+            "summary": (
+                f"Low-volume failed authentication against privileged account ({users_text}) "
+                f"from {source_ip}."
+            ),
+            "why_suspicious": (
+                "Even isolated failures on administrative accounts warrant review to "
+                "distinguish operator typos from early probing."
+            ),
+            "recommendation": (
+                f"Monitor {source_ip} for additional failures and verify whether {users_text} "
+                "attempts correspond to legitimate admin activity."
+            ),
+            "remediation_steps": [
+                f"Confirm if an administrator legitimately accessed '{users_text}' from {source_ip}.",
+                "Monitor for repeated failures or additional targeted usernames.",
+            ],
+        }
+
+    return {
+        "summary": (
+            f"Source {source_ip} generated repeated failed login attempts targeting {users_text}."
+        ),
+        "why_suspicious": (
+            "Multiple failed logins from one source within the configured time window "
+            "indicate automated credential guessing or brute-force probing."
+        ),
+        "recommendation": (
+            f"Apply rate-limiting or temporary block on {source_ip} and review auth logs "
+            f"for {users_text}."
+        ),
+        "remediation_steps": [
+            f"Block or throttle {source_ip} if the traffic is unrecognized.",
+            f"Review authentication history for {users_text} to ensure no compromise occurred.",
+            "Enforce MFA and progressive backoff on repeated authentication failures.",
+        ],
+    }
+
+
+def analyze_events(
+    events,
+    window_minutes=None,
+    failed_threshold=None,
+    spray_threshold=None,
+):
+    """Analyze authentication events using configurable time windows and return alerts."""
+    if not isinstance(events, list):
+        return []
+
+    win_mins = max(1, int(window_minutes if window_minutes is not None else DEFAULT_WINDOW_MINUTES))
+    fail_thresh = max(2, int(failed_threshold if failed_threshold is not None else DEFAULT_FAILED_THRESHOLD))
+    spray_thresh = max(2, int(spray_threshold if spray_threshold is not None else DEFAULT_SPRAY_THRESHOLD))
+
+    ip_events = defaultdict(list)
+    user_failed_events = defaultdict(list)
 
     for event in events:
-        if event.get("event_type") == "failed_login":
-            failed_logins[event.get("source_ip", "unknown")] += 1
+        if not isinstance(event, dict):
+            continue
+        ip = str(event.get("source_ip") or "unknown").strip() or "unknown"
+        username = str(event.get("username") or "unknown").strip() or "unknown"
+        event_type = str(event.get("event_type") or "").strip()
+        ts = parse_timestamp(event.get("timestamp"))
+
+        entry = {
+            "event": event,
+            "ip": ip,
+            "username": username,
+            "event_type": event_type,
+            "ts": ts,
+        }
+        ip_events[ip].append(entry)
+        if event_type == "failed_login":
+            user_failed_events[username].append(entry)
 
     alerts = []
 
-    for ip, count in failed_logins.items():
-        if count >= 3:
-            severity = "HIGH" if count >= 5 else "MEDIUM"
+    for ip, entries in ip_events.items():
+        entries_sorted = sorted(
+            entries,
+            key=lambda e: (e["ts"] is None, e["ts"] or datetime.min.replace(tzinfo=timezone.utc)),
+        )
+        failed_entries = [e for e in entries_sorted if e["event_type"] == "failed_login"]
+        success_entries = [e for e in entries_sorted if e["event_type"] == "successful_login"]
 
-            alerts.append({
-                "source_ip": ip,
-                "failed_attempts": count,
+        if not failed_entries:
+            continue
+
+        window_failed = _best_window_slice(failed_entries, win_mins)
+        window_failed_count = len(window_failed)
+        window_users = {e["username"] for e in window_failed}
+        all_failed_users = {e["username"] for e in failed_entries}
+
+        # Evaluate whether a successful login happened within a post-failure window
+        post_failure_success_event = None
+        if success_entries and len(failed_entries) >= 2:
+            window_delta = timedelta(minutes=win_mins)
+            for succ in success_entries:
+                if succ["ts"] is None:
+                    post_failure_success_event = succ
+                    break
+                prior_recent_failures = [
+                    f for f in failed_entries
+                    if f["ts"] is not None and timedelta(0) <= (succ["ts"] - f["ts"]) <= window_delta
+                ]
+                if len(prior_recent_failures) >= 2:
+                    post_failure_success_event = succ
+                    break
+
+        has_post_failure_success = post_failure_success_event is not None
+        privileged_targeted = any(u.lower() in PRIVILEGED_ACCOUNTS for u in all_failed_users)
+
+        rule_type = None
+        rule_name = None
+        detection_reasons = []
+
+        if has_post_failure_success:
+            rule_type = "compromise_after_failures"
+            rule_name = "Potential Compromise After Brute Force"
+            detection_reasons.append(
+                f"{len(failed_entries)} failed login(s) ({window_failed_count} within {win_mins}m window: "
+                f"{window_failed[0]['event'].get('timestamp', 'unknown')} to "
+                f"{window_failed[-1]['event'].get('timestamp', 'unknown')})"
+            )
+            detection_reasons.append(
+                f"Followed by successful_login for '{post_failure_success_event['username']}' "
+                f"at {post_failure_success_event['event'].get('timestamp', 'unknown')}"
+            )
+        elif len(window_users) >= spray_thresh:
+            rule_type = "password_spray"
+            rule_name = "Password Spraying Detected"
+            detection_reasons.append(
+                f"{window_failed_count} failed attempts across {len(window_users)} distinct accounts "
+                f"within {win_mins}m window ({window_failed[0]['event'].get('timestamp', 'unknown')} "
+                f"to {window_failed[-1]['event'].get('timestamp', 'unknown')})"
+            )
+        elif window_failed_count >= fail_thresh:
+            rule_type = "brute_force"
+            rule_name = "Repeated Failed Logins (Brute Force)"
+            detection_reasons.append(
+                f"{window_failed_count} failed logins within {win_mins}m window "
+                f"(threshold: {fail_thresh}) from {window_failed[0]['event'].get('timestamp', 'unknown')} "
+                f"to {window_failed[-1]['event'].get('timestamp', 'unknown')}"
+            )
+        elif privileged_targeted:
+            rule_type = "suspicious_auth_pattern"
+            rule_name = "Privileged Account Login Failure"
+            detection_reasons.append(
+                f"{len(failed_entries)} isolated failed login(s) against privileged account "
+                f"({', '.join(sorted(all_failed_users))}) at "
+                f"{failed_entries[0]['event'].get('timestamp', 'unknown')}; below brute-force threshold"
+            )
+
+        if not rule_type:
+            continue
+
+        effective_users = window_users if rule_type in ("password_spray", "brute_force") else all_failed_users
+        risk_score, risk_factors = _calculate_risk_score(
+            failed_count=len(failed_entries),
+            window_failed_count=window_failed_count,
+            window_minutes=win_mins,
+            has_post_failure_success=has_post_failure_success,
+            privileged_targeted=privileged_targeted,
+            distinct_users=len(effective_users),
+            distinct_ips=1,
+        )
+        severity = classify_severity(risk_score)
+        guidance = _build_guidance(rule_type, ip, effective_users)
+
+        alert = {
+            "id": f"ALT-{ip.replace(':', '_')}",
+            "rule_type": rule_type,
+            "rule_name": rule_name,
+            "source_ip": ip,
+            "failed_attempts": len(failed_entries),
+            "window_failed_attempts": window_failed_count,
+            "window_minutes": win_mins,
+            "successful_attempts": len(success_entries),
+            "total_events": len(entries_sorted),
+            "targeted_users": sorted(effective_users),
+            "burst_10m": window_failed_count,
+            "post_failure_success": has_post_failure_success,
+            "severity": severity,
+            "risk_score": risk_score,
+            "risk_factors": risk_factors,
+            "detection_reasons": detection_reasons,
+            "summary": guidance["summary"],
+            "why_suspicious": guidance["why_suspicious"],
+            "recommendation": guidance["recommendation"],
+            "remediation_steps": guidance["remediation_steps"],
+            "first_seen": failed_entries[0]["event"].get("timestamp", ""),
+            "last_seen": entries_sorted[-1]["event"].get("timestamp", ""),
+        }
+        alert["mitre"] = get_mitre_mapping(alert)
+        alerts.append(alert)
+
+    # Distributed / multi-IP targeting against the same username
+    for username, entries in user_failed_events.items():
+        distinct_ips = {e["ip"] for e in entries}
+        if len(distinct_ips) >= 2:
+            entries_sorted = sorted(
+                entries,
+                key=lambda e: (e["ts"] is None, e["ts"] or datetime.min.replace(tzinfo=timezone.utc)),
+            )
+            window_slice = _best_window_slice(entries_sorted, win_mins)
+            privileged_targeted = username.lower() in PRIVILEGED_ACCOUNTS
+            risk_score, risk_factors = _calculate_risk_score(
+                failed_count=len(entries_sorted),
+                window_failed_count=len(window_slice),
+                window_minutes=win_mins,
+                has_post_failure_success=False,
+                privileged_targeted=privileged_targeted,
+                distinct_users=1,
+                distinct_ips=len(distinct_ips),
+            )
+            severity = classify_severity(risk_score)
+            sorted_ips = sorted(distinct_ips)
+            guidance = _build_guidance("targeted_account", ", ".join(sorted_ips), {username})
+            reasons = [
+                f"Account '{username}' received {len(entries_sorted)} failed logins from "
+                f"{len(sorted_ips)} distinct IPs ({', '.join(sorted_ips)}) between "
+                f"{entries_sorted[0]['event'].get('timestamp', 'unknown')} and "
+                f"{entries_sorted[-1]['event'].get('timestamp', 'unknown')}"
+            ]
+
+            alert = {
+                "id": f"ALT-USER-{username}",
+                "rule_type": "targeted_account",
+                "rule_name": "Distributed Account Targeting",
+                "source_ip": ", ".join(sorted_ips),
+                "failed_attempts": len(entries_sorted),
+                "window_failed_attempts": len(window_slice),
+                "window_minutes": win_mins,
+                "successful_attempts": 0,
+                "total_events": len(entries_sorted),
+                "targeted_users": [username],
+                "burst_10m": len(window_slice),
+                "post_failure_success": False,
                 "severity": severity,
-                "risk_score": min(100, count * 15),
-                "recommendation": (
-                    "Investigate source IP and review authentication logs"
-                )
-            })
+                "risk_score": risk_score,
+                "risk_factors": risk_factors,
+                "detection_reasons": reasons,
+                "summary": guidance["summary"],
+                "why_suspicious": guidance["why_suspicious"],
+                "recommendation": guidance["recommendation"],
+                "remediation_steps": guidance["remediation_steps"],
+                "first_seen": entries_sorted[0]["event"].get("timestamp", ""),
+                "last_seen": entries_sorted[-1]["event"].get("timestamp", ""),
+            }
+            alert["mitre"] = get_mitre_mapping(alert)
+            alerts.append(alert)
 
+    alerts.sort(key=lambda a: (a["risk_score"], a["failed_attempts"]), reverse=True)
     return alerts
