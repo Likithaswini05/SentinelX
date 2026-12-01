@@ -431,6 +431,52 @@ class MLAndInvestigatorTests(unittest.TestCase):
         self.assertEqual(inc["event_count"], 3)
         self.assertNotIn("bob", [e["username"] for e in inc["timeline"]])
 
+    def test_failures_in_15m_followed_by_unrelated_event_days_later(self):
+        # 3 failures in 15m on Day 1, then an unrelated event 4 days later on Day 5
+        events = [
+            {
+                "timestamp": "2026-10-20T10:00:00+00:00",
+                "source_ip": "203.0.113.80",
+                "event_type": "failed_login",
+                "username": "ops",
+            },
+            {
+                "timestamp": "2026-10-20T10:03:00+00:00",
+                "source_ip": "203.0.113.80",
+                "event_type": "failed_login",
+                "username": "ops",
+            },
+            {
+                "timestamp": "2026-10-20T10:06:00+00:00",
+                "source_ip": "203.0.113.80",
+                "event_type": "failed_login",
+                "username": "ops",
+            },
+            {
+                "timestamp": "2026-10-24T18:30:00+00:00",
+                "source_ip": "203.0.113.80",
+                "event_type": "successful_login",
+                "username": "ops",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15, failed_threshold=3)
+        self.assertEqual(len(alerts), 1)
+        alert = alerts[0]
+        # Must trigger brute_force (not compromise_after_failures across 4 days)
+        self.assertEqual(alert["rule_type"], "brute_force")
+        self.assertEqual(alert["detection_window_first_seen"], "2026-10-20T10:00:00+00:00")
+        self.assertEqual(alert["detection_window_last_seen"], "2026-10-20T10:06:00+00:00")
+        self.assertEqual(alert["overall_first_seen"], "2026-10-20T10:00:00+00:00")
+        self.assertEqual(alert["overall_last_seen"], "2026-10-24T18:30:00+00:00")
+
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 1)
+        inc = incidents[0]
+        self.assertEqual(inc["detection_duration"], "6m 0s")
+        self.assertEqual(inc["overall_duration"], "4d 8h")
+        self.assertEqual(inc["event_count"], 3)
+        self.assertNotIn("2026-10-24T18:30:00+00:00", [e["timestamp"] for e in inc["timeline"]])
+
 
 class IngestionAndFlaskTests(unittest.TestCase):
     def setUp(self):
