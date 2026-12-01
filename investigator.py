@@ -35,9 +35,9 @@ def _event_sort_key(event):
 
 
 def _alert_time_bounds(alert):
-    """Return (start_dt, end_dt) for an alert, or (None, None)."""
-    t1 = parse_timestamp(alert.get("first_seen"))
-    t2 = parse_timestamp(alert.get("last_seen"))
+    """Return (start_dt, end_dt) for an alert's detection window, or (None, None)."""
+    t1 = parse_timestamp(alert.get("detection_window_first_seen") or alert.get("first_seen"))
+    t2 = parse_timestamp(alert.get("detection_window_last_seen") or alert.get("last_seen"))
     if t1 and t2:
         return (min(t1, t2), max(t1, t2))
     if t1:
@@ -280,25 +280,45 @@ def correlate_incidents(
         valid_ends = [b[1] for b in cluster_bounds if b[1] is not None]
         min_ts = min(valid_starts) if valid_starts else None
         max_ts = max(valid_ends) if valid_ends else None
-        corr_pad = timedelta(minutes=corr_mins)
 
         matched_ml = [ml_by_ip[ip] for ip in cluster_ips if ip in ml_by_ip]
         covered_ml_ips.update(cluster_ips)
 
-        # Gather only events from involved IPs within the bounded incident window
+        # Collect exact triggered timestamps and target users from detection rules
+        triggered_ts_set = {
+            ts
+            for alert in cluster_alerts
+            for ts in alert.get("triggered_timestamps", [])
+            if ts
+        }
         ip_set = set(cluster_ips)
+        user_set = set(cluster_users)
+
+        # Gather overall contextual events for involved IPs (for contextual span only)
+        all_ip_events = sorted(
+            [
+                ev for ev in events
+                if isinstance(ev, dict) and str(ev.get("source_ip") or "").strip() in ip_set
+            ],
+            key=_event_sort_key,
+        )
+
+        # Gather ONLY events matching the triggered detection evidence (never unrelated events from the same IP)
         related_events = []
-        for ev in events:
-            if not isinstance(ev, dict):
-                continue
-            ev_ip = str(ev.get("source_ip") or "").strip()
-            if ev_ip not in ip_set:
-                continue
-            ev_ts = parse_timestamp(ev.get("timestamp"))
-            if min_ts and max_ts and ev_ts:
-                if not ((min_ts - corr_pad) <= ev_ts <= (max_ts + corr_pad)):
-                    continue
-            related_events.append(ev)
+        for ev in all_ip_events:
+            ev_ts_str = str(ev.get("timestamp") or "")
+            ev_ts = parse_timestamp(ev_ts_str)
+            ev_user = str(ev.get("username") or "").strip()
+            ev_type = str(ev.get("event_type") or "").strip()
+
+            if triggered_ts_set:
+                if ev_ts_str in triggered_ts_set and (ev_user in user_set or ev_type == "failed_login"):
+                    related_events.append(ev)
+            elif min_ts and max_ts and ev_ts:
+                if min_ts <= ev_ts <= max_ts:
+                    related_events.append(ev)
+            else:
+                related_events.append(ev)
 
         related_events.sort(key=_event_sort_key)
 
@@ -346,14 +366,17 @@ def correlate_incidents(
             if m and m.get("technique"):
                 mitre_seen[m["technique"]] = m
 
-        # Separate rule-based evidence vs ML evidence, traceable to timestamps/IPs/accounts
+        # Separate rule-based evidence vs ML evidence, traceable to detection window timestamps/IPs/accounts
         rule_evidence = []
         for alert in cluster_alerts:
+            det_start = alert.get("detection_window_first_seen") or alert.get("first_seen", "unknown")
+            det_end = alert.get("detection_window_last_seen") or alert.get("last_seen", "unknown")
             rule_evidence.append({
                 "rule_name": alert["rule_name"],
                 "source_ip": alert["source_ip"],
                 "accounts": ", ".join(alert.get("targeted_users", [])),
-                "time_range": f"{alert.get('first_seen', 'unknown')} to {alert.get('last_seen', 'unknown')}",
+                "time_range": f"{det_start} to {det_end}",
+                "triggered_timestamps": alert.get("triggered_timestamps", []),
                 "reasons": alert.get("detection_reasons", [alert.get("summary", "")]),
             })
 
@@ -414,9 +437,21 @@ def correlate_incidents(
 
         first_seen = timeline[0]["timestamp"] if timeline else ""
         last_seen = timeline[-1]["timestamp"] if timeline else ""
-        duration = _format_duration(
-            min(parsed_times) if parsed_times else None,
-            max(parsed_times) if parsed_times else None,
+        detection_duration = _format_duration(
+            min(parsed_times) if parsed_times else min_ts,
+            max(parsed_times) if parsed_times else max_ts,
+        )
+        overall_parsed = [parse_timestamp(ev.get("timestamp")) for ev in all_ip_events]
+        overall_parsed = [p for p in overall_parsed if p is not None]
+        overall_first_seen = (
+            str(all_ip_events[0].get("timestamp") or "") if all_ip_events else first_seen
+        )
+        overall_last_seen = (
+            str(all_ip_events[-1].get("timestamp") or "") if all_ip_events else last_seen
+        )
+        overall_duration = _format_duration(
+            min(overall_parsed) if overall_parsed else None,
+            max(overall_parsed) if overall_parsed else None,
         )
         detection_win = max(
             (a.get("window_minutes", DEFAULT_WINDOW_MINUTES) for a in cluster_alerts),
@@ -443,9 +478,16 @@ def correlate_incidents(
             "primary_ip": cluster_ips[0] if cluster_ips else "unknown",
             "targeted_users": cluster_users,
             "event_count": len(timeline),
+            "overall_event_count": len(all_ip_events),
             "first_seen": first_seen,
             "last_seen": last_seen,
-            "duration": duration,
+            "detection_window_first_seen": first_seen,
+            "detection_window_last_seen": last_seen,
+            "duration": detection_duration,
+            "detection_duration": detection_duration,
+            "overall_first_seen": overall_first_seen,
+            "overall_last_seen": overall_last_seen,
+            "overall_duration": overall_duration,
             "detection_window_label": f"{detection_win}m rule window · {corr_mins}m correlation cap",
             "signals": signals,
             "mitre_techniques": list(mitre_seen.values()),
@@ -518,9 +560,16 @@ def correlate_incidents(
             "primary_ip": ip,
             "targeted_users": sorted({t["username"] for t in timeline}),
             "event_count": len(timeline),
+            "overall_event_count": len(timeline),
             "first_seen": timeline[0]["timestamp"] if timeline else "",
             "last_seen": timeline[-1]["timestamp"] if timeline else "",
+            "detection_window_first_seen": timeline[0]["timestamp"] if timeline else "",
+            "detection_window_last_seen": timeline[-1]["timestamp"] if timeline else "",
             "duration": duration,
+            "detection_duration": duration,
+            "overall_first_seen": timeline[0]["timestamp"] if timeline else "",
+            "overall_last_seen": timeline[-1]["timestamp"] if timeline else "",
+            "overall_duration": duration,
             "detection_window_label": f"{DEFAULT_WINDOW_MINUTES}m rule window · {corr_mins}m correlation cap",
             "signals": ["Isolation Forest ML"],
             "mitre_techniques": [],

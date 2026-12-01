@@ -335,6 +335,102 @@ class MLAndInvestigatorTests(unittest.TestCase):
         self.assertTrue(is_documentation_ip("2001:db8::1"))
         self.assertFalse(is_documentation_ip("8.8.8.8"))
 
+    def test_same_ip_spread_across_five_days_uses_detection_window_not_overall_span(self):
+        # Same IP has unrelated events on Day 1 and Day 3, plus 3 failures in a 15m window on Day 5
+        events = [
+            {
+                "timestamp": "2026-10-20T08:00:00+00:00",
+                "source_ip": "203.0.113.99",
+                "event_type": "successful_login",
+                "username": "alice",
+            },
+            {
+                "timestamp": "2026-10-22T14:00:00+00:00",
+                "source_ip": "203.0.113.99",
+                "event_type": "failed_login",
+                "username": "alice",
+            },
+            {
+                "timestamp": "2026-10-25T10:00:00+00:00",
+                "source_ip": "203.0.113.99",
+                "event_type": "failed_login",
+                "username": "deploy",
+            },
+            {
+                "timestamp": "2026-10-25T10:02:00+00:00",
+                "source_ip": "203.0.113.99",
+                "event_type": "failed_login",
+                "username": "deploy",
+            },
+            {
+                "timestamp": "2026-10-25T10:04:00+00:00",
+                "source_ip": "203.0.113.99",
+                "event_type": "failed_login",
+                "username": "deploy",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15, failed_threshold=3)
+        self.assertEqual(len(alerts), 1)
+        alert = alerts[0]
+        self.assertEqual(alert["detection_window_first_seen"], "2026-10-25T10:00:00+00:00")
+        self.assertEqual(alert["detection_window_last_seen"], "2026-10-25T10:04:00+00:00")
+        self.assertEqual(alert["overall_first_seen"], "2026-10-20T08:00:00+00:00")
+        self.assertEqual(alert["overall_last_seen"], "2026-10-25T10:04:00+00:00")
+        self.assertEqual(alert["triggered_timestamps"], [
+            "2026-10-25T10:00:00+00:00",
+            "2026-10-25T10:02:00+00:00",
+            "2026-10-25T10:04:00+00:00",
+        ])
+
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 1)
+        inc = incidents[0]
+        self.assertEqual(inc["detection_duration"], "4m 0s")
+        self.assertEqual(inc["overall_duration"], "5d 2h")
+        self.assertEqual(inc["event_count"], 3)
+        self.assertEqual(inc["overall_event_count"], 5)
+        timeline_ts = [e["timestamp"] for e in inc["timeline"]]
+        self.assertNotIn("2026-10-20T08:00:00+00:00", timeline_ts)
+        self.assertNotIn("2026-10-22T14:00:00+00:00", timeline_ts)
+        self.assertEqual(timeline_ts, alert["triggered_timestamps"])
+
+    def test_unrelated_same_ip_event_minutes_outside_compromise_window_excluded(self):
+        # Same IP has an unrelated normal login 30m before a 15m brute-force + success burst
+        events = [
+            {
+                "timestamp": "2026-11-01T08:25:00+00:00",
+                "source_ip": "203.0.113.70",
+                "event_type": "successful_login",
+                "username": "bob",
+            },
+            {
+                "timestamp": "2026-11-01T09:00:00+00:00",
+                "source_ip": "203.0.113.70",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-11-01T09:02:00+00:00",
+                "source_ip": "203.0.113.70",
+                "event_type": "failed_login",
+                "username": "admin",
+            },
+            {
+                "timestamp": "2026-11-01T09:04:00+00:00",
+                "source_ip": "203.0.113.70",
+                "event_type": "successful_login",
+                "username": "admin",
+            },
+        ]
+        alerts = analyze_events(events, window_minutes=15)
+        incidents = correlate_incidents(events, alerts, [], correlation_window_minutes=60)
+        self.assertEqual(len(incidents), 1)
+        inc = incidents[0]
+        self.assertEqual(inc["detection_duration"], "4m 0s")
+        self.assertEqual(inc["overall_duration"], "39m 0s")
+        self.assertEqual(inc["event_count"], 3)
+        self.assertNotIn("bob", [e["username"] for e in inc["timeline"]])
+
 
 class IngestionAndFlaskTests(unittest.TestCase):
     def setUp(self):

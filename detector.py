@@ -356,11 +356,13 @@ def analyze_events(
 
         # Evaluate whether a successful login happened within a post-failure window
         post_failure_success_event = None
+        post_failure_window_failures = []
         if success_entries and len(failed_entries) >= 2:
             window_delta = timedelta(minutes=win_mins)
             for succ in success_entries:
                 if succ["ts"] is None:
                     post_failure_success_event = succ
+                    post_failure_window_failures = list(failed_entries)
                     break
                 prior_recent_failures = [
                     f for f in failed_entries
@@ -368,6 +370,7 @@ def analyze_events(
                 ]
                 if len(prior_recent_failures) >= 2:
                     post_failure_success_event = succ
+                    post_failure_window_failures = prior_recent_failures
                     break
 
         has_post_failure_success = post_failure_success_event is not None
@@ -376,14 +379,16 @@ def analyze_events(
         rule_type = None
         rule_name = None
         detection_reasons = []
+        triggered_entries = []
 
         if has_post_failure_success:
             rule_type = "compromise_after_failures"
             rule_name = "Post-Failure Successful Login Indicator"
+            triggered_entries = post_failure_window_failures + [post_failure_success_event]
             detection_reasons.append(
-                f"{len(failed_entries)} failed login(s) ({window_failed_count} within {win_mins}m window: "
-                f"{window_failed[0]['event'].get('timestamp', 'unknown')} to "
-                f"{window_failed[-1]['event'].get('timestamp', 'unknown')})"
+                f"{len(post_failure_window_failures)} failed login(s) within {win_mins}m window: "
+                f"{post_failure_window_failures[0]['event'].get('timestamp', 'unknown')} to "
+                f"{post_failure_window_failures[-1]['event'].get('timestamp', 'unknown')}"
             )
             detection_reasons.append(
                 f"Followed by successful_login for '{post_failure_success_event['username']}' "
@@ -392,6 +397,7 @@ def analyze_events(
         elif len(window_users) >= spray_thresh:
             rule_type = "password_spray"
             rule_name = "Password Spraying Detected"
+            triggered_entries = window_failed
             detection_reasons.append(
                 f"{window_failed_count} failed attempts across {len(window_users)} distinct accounts "
                 f"within {win_mins}m window ({window_failed[0]['event'].get('timestamp', 'unknown')} "
@@ -400,6 +406,7 @@ def analyze_events(
         elif window_failed_count >= fail_thresh:
             rule_type = "brute_force"
             rule_name = "Repeated Failed Logins (Brute Force)"
+            triggered_entries = window_failed
             detection_reasons.append(
                 f"{window_failed_count} failed logins within {win_mins}m window "
                 f"(threshold: {fail_thresh}) from {window_failed[0]['event'].get('timestamp', 'unknown')} "
@@ -408,51 +415,80 @@ def analyze_events(
         elif privileged_targeted:
             rule_type = "suspicious_auth_pattern"
             rule_name = "Privileged Account Login Failure"
+            triggered_entries = [
+                e for e in window_failed if e["username"].lower() in PRIVILEGED_ACCOUNTS
+            ] or window_failed[:1]
             detection_reasons.append(
-                f"{len(failed_entries)} isolated failed login(s) against privileged account "
-                f"({', '.join(sorted(all_failed_users))}) at "
-                f"{failed_entries[0]['event'].get('timestamp', 'unknown')}; below brute-force threshold"
+                f"{len(triggered_entries)} isolated failed login(s) against privileged account "
+                f"({', '.join(sorted({e['username'] for e in triggered_entries}))}) at "
+                f"{triggered_entries[0]['event'].get('timestamp', 'unknown')}; below brute-force threshold"
             )
 
         if not rule_type:
             continue
 
-        effective_users = window_users if rule_type in ("password_spray", "brute_force") else all_failed_users
+        triggered_sorted = sorted(
+            triggered_entries,
+            key=lambda e: (e["ts"] is None, e["ts"] or datetime.min.replace(tzinfo=timezone.utc)),
+        )
+        triggered_failed = [e for e in triggered_sorted if e["event_type"] == "failed_login"]
+        effective_users = {e["username"] for e in triggered_failed} or all_failed_users
+        effective_privileged = any(u.lower() in PRIVILEGED_ACCOUNTS for u in effective_users)
+        effective_failed_count = len(triggered_failed) or len(failed_entries)
+        effective_window_failed_count = (
+            len(post_failure_window_failures)
+            if rule_type == "compromise_after_failures"
+            else window_failed_count
+        )
+
         risk_score, risk_factors = _calculate_risk_score(
-            failed_count=len(failed_entries),
-            window_failed_count=window_failed_count,
+            failed_count=effective_failed_count,
+            window_failed_count=effective_window_failed_count,
             window_minutes=win_mins,
             has_post_failure_success=has_post_failure_success,
-            privileged_targeted=privileged_targeted,
+            privileged_targeted=effective_privileged,
             distinct_users=len(effective_users),
             distinct_ips=1,
         )
         severity = classify_severity(risk_score)
         guidance = _build_guidance(rule_type, ip, effective_users)
 
+        det_first_seen = triggered_sorted[0]["event"].get("timestamp", "")
+        det_last_seen = triggered_sorted[-1]["event"].get("timestamp", "")
+        overall_first_seen = entries_sorted[0]["event"].get("timestamp", "")
+        overall_last_seen = entries_sorted[-1]["event"].get("timestamp", "")
+
         alert = {
             "id": f"ALT-{ip.replace(':', '_')}",
             "rule_type": rule_type,
             "rule_name": rule_name,
             "source_ip": ip,
-            "failed_attempts": len(failed_entries),
-            "window_failed_attempts": window_failed_count,
+            "failed_attempts": effective_failed_count,
+            "overall_failed_attempts": len(failed_entries),
+            "window_failed_attempts": effective_window_failed_count,
             "window_minutes": win_mins,
             "successful_attempts": len(success_entries),
             "total_events": len(entries_sorted),
             "targeted_users": sorted(effective_users),
-            "burst_10m": window_failed_count,
+            "burst_10m": effective_window_failed_count,
             "post_failure_success": has_post_failure_success,
             "severity": severity,
             "risk_score": risk_score,
             "risk_factors": risk_factors,
             "detection_reasons": detection_reasons,
+            "triggered_timestamps": [
+                e["event"].get("timestamp", "") for e in triggered_sorted
+            ],
             "summary": guidance["summary"],
             "why_suspicious": guidance["why_suspicious"],
             "recommendation": guidance["recommendation"],
             "remediation_steps": guidance["remediation_steps"],
-            "first_seen": failed_entries[0]["event"].get("timestamp", ""),
-            "last_seen": entries_sorted[-1]["event"].get("timestamp", ""),
+            "detection_window_first_seen": det_first_seen,
+            "detection_window_last_seen": det_last_seen,
+            "overall_first_seen": overall_first_seen,
+            "overall_last_seen": overall_last_seen,
+            "first_seen": det_first_seen,
+            "last_seen": det_last_seen,
         }
         alert["mitre"] = get_mitre_mapping(alert)
         alerts.append(alert)
@@ -485,12 +521,18 @@ def analyze_events(
                 f"{window_slice[-1]['event'].get('timestamp', 'unknown')})"
             ]
 
+            det_first = window_slice[0]["event"].get("timestamp", "")
+            det_last = window_slice[-1]["event"].get("timestamp", "")
+            overall_first = entries_sorted[0]["event"].get("timestamp", "")
+            overall_last = entries_sorted[-1]["event"].get("timestamp", "")
+
             alert = {
                 "id": f"ALT-USER-{username}",
                 "rule_type": "targeted_account",
                 "rule_name": "Distributed Account Targeting",
                 "source_ip": ", ".join(window_ips),
                 "failed_attempts": len(window_slice),
+                "overall_failed_attempts": len(entries_sorted),
                 "window_failed_attempts": len(window_slice),
                 "window_minutes": win_mins,
                 "successful_attempts": 0,
@@ -502,12 +544,19 @@ def analyze_events(
                 "risk_score": risk_score,
                 "risk_factors": risk_factors,
                 "detection_reasons": reasons,
+                "triggered_timestamps": [
+                    e["event"].get("timestamp", "") for e in window_slice
+                ],
                 "summary": guidance["summary"],
                 "why_suspicious": guidance["why_suspicious"],
                 "recommendation": guidance["recommendation"],
                 "remediation_steps": guidance["remediation_steps"],
-                "first_seen": window_slice[0]["event"].get("timestamp", ""),
-                "last_seen": window_slice[-1]["event"].get("timestamp", ""),
+                "detection_window_first_seen": det_first,
+                "detection_window_last_seen": det_last,
+                "overall_first_seen": overall_first,
+                "overall_last_seen": overall_last,
+                "first_seen": det_first,
+                "last_seen": det_last,
             }
             alert["mitre"] = get_mitre_mapping(alert)
             alerts.append(alert)

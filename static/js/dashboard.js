@@ -237,11 +237,13 @@
             : "Sum: " + rawTotal + "/100";
 
         var ruleEvidenceItems = (selected.rule_evidence || []).map(function (item) {
+            var tsList = (item.triggered_timestamps || []).join(", ");
             return (
                 "<li>" +
                 '<span class="stage-title">' + escapeHtml(item.rule_name) + ' · <span class="mono">' + escapeHtml(item.source_ip) + "</span></span>" +
-                '<div class="stage-detail">Accounts: <strong>' + escapeHtml(item.accounts) + "</strong> · Window: <span class=\"mono\">" + escapeHtml(item.time_range) + "</span></div>" +
+                '<div class="stage-detail">Accounts: <strong>' + escapeHtml(item.accounts) + "</strong> · Detection Window: <span class=\"mono\">" + escapeHtml(item.time_range) + "</span></div>" +
                 '<div class="stage-detail">' + escapeHtml((item.reasons || []).join("; ")) + "</div>" +
+                (tsList ? '<div class="muted mono">Triggered Event Timestamps: ' + escapeHtml(tsList) + "</div>" : "") +
                 "</li>"
             );
         }).join("");
@@ -305,8 +307,8 @@
             '<div class="detail-meta-grid">' +
             '<div class="meta-box"><span>Source IP(s)</span><strong class="mono">' + escapeHtml((selected.source_ips || []).join(", ")) + "</strong></div>" +
             '<div class="meta-box"><span>Targeted Account(s)</span><strong>' + escapeHtml((selected.targeted_users || []).join(", ")) + "</strong></div>" +
-            '<div class="meta-box"><span>Overall Event Span</span><strong>' + escapeHtml(selected.duration) + " (" + selected.event_count + " events)</strong><div class=\"muted mono\">" + escapeHtml(selected.first_seen) + " &rarr; " + escapeHtml(selected.last_seen) + "</div></div>" +
-            '<div class="meta-box"><span>Detection &amp; Correlation</span><strong>' + escapeHtml(selected.detection_window_label || "15m rule window") + "</strong><div class=\"muted\">" + escapeHtml((selected.signals || []).join(" + ")) + "</div></div>" +
+            '<div class="meta-box"><span>Detection Window Duration</span><strong>' + escapeHtml(selected.detection_duration || selected.duration) + " (" + selected.event_count + " triggered events)</strong><div class=\"muted mono\">" + escapeHtml(selected.detection_window_first_seen || selected.first_seen) + " &rarr; " + escapeHtml(selected.detection_window_last_seen || selected.last_seen) + "</div><div class=\"muted\">" + escapeHtml(selected.detection_window_label || "15m rule window") + "</div></div>" +
+            '<div class="meta-box"><span>Overall Observed Activity Span</span><strong>' + escapeHtml(selected.overall_duration || selected.duration) + " (" + (selected.overall_event_count !== undefined ? selected.overall_event_count : selected.event_count) + " IP events)</strong><div class=\"muted mono\">" + escapeHtml(selected.overall_first_seen || selected.first_seen) + " &rarr; " + escapeHtml(selected.overall_last_seen || selected.last_seen) + "</div><div class=\"muted\">" + escapeHtml((selected.signals || []).join(" + ")) + "</div></div>" +
             "</div>" +
             '<div class="detail-section"><h4>Risk Score Breakdown (' + escapeHtml(scoreFormula) + ')</h4><ul class="clean-list">' + riskBreakdownHtml + "</ul></div>" +
             '<div class="detail-section"><h4>Rule-Based Evidence</h4>' +
